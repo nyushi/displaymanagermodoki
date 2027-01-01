@@ -15,7 +15,7 @@ Alternatively, download the ZIP from [Releases](https://github.com/nyushi/displa
 
 ## Use
 
-Open the display icon in the menu bar.
+Open the monochrome dual-display icon in the menu bar.
 
 - **On / Off** temporarily removes or restores a display in the macOS display configuration. It does not change physical power or input. The last active display cannot be turned off. If a disabled display does not reappear, log out and back in.
 - **Resolution** shows desktop resolutions and refresh rates provided by macOS. HiDPI uses logical dimensions. Changes apply to the current session.

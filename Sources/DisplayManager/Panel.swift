@@ -19,8 +19,10 @@ struct DisplayManagerApp: App {
     }
 
     var body: some Scene {
-        MenuBarExtra("DisplayManagerModoki", systemImage: "display.2") {
+        MenuBarExtra {
             Panel(model: manager)
+        } label: {
+            DisplayStatusIcon()
         }.menuBarExtraStyle(.window)
     }
 }
