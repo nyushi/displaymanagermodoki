@@ -22,7 +22,7 @@ Open the monochrome dual-display icon in the menu bar.
 - **Brightness** adjusts hardware brightness when supported. **Dimming** uses a translucent black overlay. Set it to 100% or quit to remove the overlay. No DDC/CI backlight control is included.
 - **Launch at Login** uses the standard macOS Login Items service. Move the app to its permanent location before enabling it.
 
-Display switching and hardware brightness use private system APIs, so availability depends on the OS version and hardware. A display previously turned off before quitting may remain off until log out. Resolution and display lists can be refreshed with the arrow button.
+Display switching and hardware brightness use private system APIs, so availability depends on the OS version and hardware. A display previously turned off before quitting may remain off until log out. Resolution and display lists can be refreshed with the arrow button. Screen-change notification bursts are coalesced, resolution lists are queried only while the panel is open (or by the list command), and dimming windows are closed when no longer needed.
 
 This project generalizes the display switching logic from [27M2V Display Switch](https://github.com/nyushi/27m2v-display-switch).
 
@@ -36,6 +36,8 @@ mkdir -p .local
 ./build.sh
 open dist/DisplayManagerModoki.app
 ```
+
+Run `./test.sh` for the coalescing and dimming-state tests (no display changes).
 
 To create and verify the distribution ZIP, use an unused output directory:
 

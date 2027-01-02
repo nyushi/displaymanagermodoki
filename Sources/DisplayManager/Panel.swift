@@ -8,7 +8,7 @@ struct DisplayManagerApp: App {
     init() {
         if CommandLine.arguments.contains("--list") {
             let model = Manager()
-            model.refresh()
+            model.refresh(includeModes: true)
             print("Switching available: \(model.supported)")
             for m in model.monitors {
                 print(m.id, m.name, m.active ? "ON" : "OFF", m.current?.label ?? "-", m.modes.count, "modes", m.brightness == nil ? "software" : "hardware")
@@ -95,7 +95,8 @@ struct Panel: View {
         }
         .padding(14)
         .frame(width: 366)
-        .onAppear { model.refresh(); login = SMAppService.mainApp.status }
+        .onAppear { model.setPanelVisible(true); login = SMAppService.mainApp.status }
+        .onDisappear { model.setPanelVisible(false) }
     }
 
     private var estimatedHeight: CGFloat {
@@ -157,7 +158,7 @@ struct Card: View {
                     Menu {
                         ForEach(monitor.modes, id: \.label) { mode in
                             Button {
-                                model.configure { CGConfigureDisplayWithDisplayMode($0, monitor.id, mode, nil) }
+                                model.selectMode(monitor, mode)
                             } label: {
                                 if mode.label == monitor.current?.label { Label(mode.label, systemImage: "checkmark") }
                                 else { Text(mode.label) }

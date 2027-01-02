@@ -30,7 +30,25 @@ extension CGDisplayMode {
     }
 }
 
-struct Monitor: Identifiable {
+private struct ModeIdentity: Equatable {
+    let id: Int32
+    let width: Int
+    let height: Int
+    let pixelWidth: Int
+    let pixelHeight: Int
+    let refreshRate: Double
+
+    init(_ mode: CGDisplayMode) {
+        id = mode.ioDisplayModeID
+        width = mode.width
+        height = mode.height
+        pixelWidth = mode.pixelWidth
+        pixelHeight = mode.pixelHeight
+        refreshRate = mode.refreshRate
+    }
+}
+
+struct Monitor: Identifiable, Equatable {
     let id: ID
     let name: String
     let active: Bool
@@ -38,24 +56,36 @@ struct Monitor: Identifiable {
     let current: CGDisplayMode?
     let modes: [CGDisplayMode]
     let brightness: Float?
+    private let currentIdentity: ModeIdentity?
+    private let modeIdentities: [ModeIdentity]
 
-    init(_ id: ID) {
+    static func == (lhs: Monitor, rhs: Monitor) -> Bool {
+        lhs.id == rhs.id && lhs.name == rhs.name && lhs.active == rhs.active &&
+        lhs.main == rhs.main && lhs.brightness == rhs.brightness &&
+        lhs.currentIdentity == rhs.currentIdentity && lhs.modeIdentities == rhs.modeIdentities
+    }
+
+    init(_ id: ID, screens: [ID: NSScreen], includeModes: Bool) {
         self.id = id
         let key = "name.\(CGDisplayVendorNumber(id)).\(CGDisplayModelNumber(id))"
-        if let screen = NSScreen.screens.first(where: { $0.displayID == id }) {
+        if let screen = screens[id] {
             name = screen.localizedName
-            UserDefaults.standard.set(name, forKey: key)
+            if UserDefaults.standard.string(forKey: key) != name {
+                UserDefaults.standard.set(name, forKey: key)
+            }
         } else {
             name = UserDefaults.standard.string(forKey: key) ?? (key == "name.9699.36928" ? "27M2V" : "Display")
         }
         active = CGDisplayIsActive(id) != 0
         main = CGDisplayIsMain(id) != 0
-        current = active ? CGDisplayCopyDisplayMode(id) : nil
+        current = active && includeModes ? CGDisplayCopyDisplayMode(id) : nil
         let options = [kCGDisplayShowDuplicateLowResolutionModes as String: true] as CFDictionary
-        let all = active ? CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode] ?? [] : []
+        let all = active && includeModes ? CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode] ?? [] : []
         var seen = Set<String>()
         modes = all.filter { $0.isUsableForDesktopGUI() && seen.insert($0.label).inserted }
             .sorted { ($0.width, $0.height, $0.pixelWidth, $0.refreshRate) > ($1.width, $1.height, $1.pixelWidth, $1.refreshRate) }
+        currentIdentity = current.map(ModeIdentity.init)
+        modeIdentities = modes.map(ModeIdentity.init)
         var value: Float = 0
         brightness = active && writeLight != nil && readLight?(id, &value) == 0 && (0...1).contains(value) ? value : nil
     }
@@ -71,6 +101,8 @@ final class Manager: ObservableObject {
     var canDisable: Bool { monitors.filter(\.active).count > 1 }
 
     private var observer: NSObjectProtocol?
+    private let refreshCoalescer = RefreshCoalescer()
+    private var panelVisible = false
 
     init() {
         // Keep dimming windows aligned even while the popover is closed.
@@ -78,7 +110,8 @@ final class Manager: ObservableObject {
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+            // NotificationCenter delivers this callback on OperationQueue.main.
+            MainActor.assumeIsolated { self?.requestRefresh() }
         }
     }
 
@@ -86,37 +119,67 @@ final class Manager: ObservableObject {
         if let observer { NotificationCenter.default.removeObserver(observer) }
     }
 
-    func refresh() {
+    private func requestRefresh() {
+        refreshCoalescer.schedule { [weak self] in self?.refresh() }
+    }
+
+    func setPanelVisible(_ visible: Bool) {
+        panelVisible = visible
+        if visible { refresh() }
+    }
+
+    @discardableResult
+    func refresh(includeModes: Bool? = nil) -> [Monitor] {
+        refreshCoalescer.cancel()
         var ids = [ID](repeating: 0, count: 64)
         var count: UInt32 = 0
         if list?(64, &ids, &count) != .success {
             supported = false
             guard CGGetOnlineDisplayList(64, &ids, &count) == .success else {
                 error = "Could not detect displays."
-                monitors = []
-                return
+                if !monitors.isEmpty { monitors = [] }
+                return []
             }
         }
-        monitors = ids.prefix(Int(count)).map(Monitor.init)
+        let screens = NSScreen.screens.reduce(into: [ID: NSScreen]()) { result, screen in
+            if let id = screen.displayID { result[id] = screen }
+        }
+        let loadModes = includeModes ?? panelVisible
+        let next = ids.prefix(Int(count)).map { Monitor($0, screens: screens, includeModes: loadModes) }
+        if monitors != next { monitors = next }
+        let eligible = Set(next.filter { $0.active && $0.brightness == nil && screens[$0.id] != nil }.map(\.id))
+        let retained = DimmingPolicy.retained(dim, eligible: eligible)
+        if dim != retained { dim = retained }
         for id in Array(shades.keys) {
-            if let screen = NSScreen.screens.first(where: { $0.displayID == id }),
-               monitors.contains(where: { $0.id == id && $0.active && $0.brightness == nil }) {
-                shades[id]?.setFrame(screen.frame, display: true)
+            if let screen = screens[id], retained[id] != nil, let shade = shades[id] {
+                if shade.frame != screen.frame { shade.setFrame(screen.frame, display: true) }
             } else {
-                shades.removeValue(forKey: id)?.orderOut(nil)
-                dim[id] = nil
+                closeShade(id)
             }
         }
+        return next
     }
 
     func toggle(_ monitor: Monitor) {
-        refresh()
-        guard supported, let enable, monitors.contains(where: { $0.id == monitor.id && $0.active == monitor.active }),
-              !monitor.active || canDisable else {
+        let fresh = refresh()
+        guard supported, let enable, fresh.contains(where: { $0.id == monitor.id && $0.active == monitor.active }),
+              !monitor.active || fresh.filter(\.active).count > 1 else {
             error = "Display configuration changed. The last active display cannot be turned off."
             return
         }
         configure { enable($0, monitor.id, !monitor.active) }
+    }
+
+    func selectMode(_ monitor: Monitor, _ mode: CGDisplayMode) {
+        // A display may have changed since the panel rendered. Resolve the choice
+        // against a new snapshot even if its published representation is identical.
+        let fresh = refresh(includeModes: true)
+        guard let current = fresh.first(where: { $0.id == monitor.id && $0.active }),
+              let chosen = current.modes.first(where: { ModeIdentity($0) == ModeIdentity(mode) }) else {
+            error = "Display configuration changed. Select the resolution again."
+            return
+        }
+        configure { CGConfigureDisplayWithDisplayMode($0, current.id, chosen, nil) }
     }
 
     func configure(_ change: (CGDisplayConfigRef) -> CGError) {
@@ -136,23 +199,31 @@ final class Manager: ObservableObject {
         refresh()
     }
 
+    private func closeShade(_ id: ID) {
+        guard let window = shades.removeValue(forKey: id) else { return }
+        window.orderOut(nil)
+        window.close()
+    }
+
     func adjust(_ monitor: Monitor, _ value: Float) {
         let id = monitor.id
         if monitor.brightness != nil {
             if writeLight?(id, value) != 0 {
-                error = "Could not adjust brightness."
-                refresh()
+                if error != "Could not adjust brightness." { error = "Could not adjust brightness." }
+                requestRefresh()
             }
             return
         }
         guard let screen = NSScreen.screens.first(where: { $0.displayID == id }) else { return }
-        dim[id] = value
-        if value >= 1 {
-            shades.removeValue(forKey: id)?.orderOut(nil)
+        let retained = DimmingPolicy.value(value)
+        if dim[id] != retained { dim[id] = retained }
+        guard retained != nil else {
+            closeShade(id)
             return
         }
         if shades[id] == nil {
             let window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
             window.backgroundColor = .black
             window.ignoresMouseEvents = true
             window.level = .screenSaver
@@ -162,6 +233,8 @@ final class Manager: ObservableObject {
             window.orderFrontRegardless()
             shades[id] = window
         }
-        shades[id]?.alphaValue = CGFloat(1 - value)
+        if let shade = shades[id], shade.alphaValue != CGFloat(1 - value) {
+            shade.alphaValue = CGFloat(1 - value)
+        }
     }
 }
