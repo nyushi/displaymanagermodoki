@@ -48,3 +48,5 @@ The app deliberately retains its original bundle identifier when migrating from 
 ```sh
 dist/DisplayManagerModoki.app/Contents/MacOS/DisplayManager --list
 ```
+
+The Finder and Dock icon is a custom Modoki-series design. Its editable vector source is Resources/AppIcon.svg, and the packaged macOS asset is Resources/AppIcon.icns. The icon is included before signing.

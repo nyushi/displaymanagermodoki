@@ -36,7 +36,8 @@ fi
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 bundle="$stage/$name.app"
-mkdir -p "$bundle/Contents/MacOS"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+install -m 644 Resources/AppIcon.icns "$bundle/Contents/Resources/AppIcon.icns"
 swift build -c release --arch arm64
 bin=$(swift build -c release --arch arm64 --show-bin-path)
 install -m 755 "$bin/$exe" "$bundle/Contents/MacOS/$exe"
@@ -46,7 +47,11 @@ plutil -lint "$bundle/Contents/Info.plist"
 xattr -cr "$bundle"
 codesign --force --sign "$identity" --timestamp=none "$bundle"
 requirement="certificate leaf = H\"$identity\""
-verify() { codesign --verify --strict --deep -R="$requirement" "$1"; }
+verify() {
+    [[ "$(plutil -extract CFBundleIconFile raw "$1/Contents/Info.plist")" == AppIcon ]] || return 1
+    cmp -s Resources/AppIcon.icns "$1/Contents/Resources/AppIcon.icns" || return 1
+    codesign --verify --strict --deep -R="$requirement" "$1"
+}
 verify "$bundle"
 mkdir -p "$out"
 if [[ "$release" == true ]]; then
